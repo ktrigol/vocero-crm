@@ -8,8 +8,16 @@ import { apiError, parseBody } from "@/lib/api";
 import { getConversation, listMessages } from "@/server/inbox/queries";
 import { serializeMessage } from "@/server/inbox/ingest";
 import { resolverCitas } from "@/server/inbox/quotes";
-import { SendError, sendStructured, sendText } from "@/server/inbox/send";
+import { SendError, sendMediaMessage, sendStructured, sendText } from "@/server/inbox/send";
 import { pausarIaTrasEnvioDeLaBandeja } from "@/server/inbox/pausa-manual";
+import {
+  adjuntoPorApiSchema,
+  conAdjunto,
+  respuestaDeAdjuntoInvalido,
+  TIPOS_DE_ADJUNTO,
+  TOPE_DEL_CUERPO_CON_ADJUNTO,
+} from "@/server/inbox/adjunto-por-api";
+import { MediaValidationError } from "@/server/whatsapp/media";
 
 
 type Params = { params: Promise<{ id: string }> };
@@ -50,7 +58,7 @@ const replyToMessageId = z.string().trim().min(1).max(64).optional();
 
 // 008: además de texto, el body acepta ubicación y contactos (discriminado
 // por `type`; sin `type` sigue siendo texto — compat con clientes previos).
-const sendSchema = z.union([
+const formasDeSiempre = z.union([
   z.object({
     type: z.literal("text").optional(),
     // 022: el tope de aquí es el del canal que más admite; el de cada
@@ -83,6 +91,17 @@ const sendSchema = z.union([
   }),
 ]);
 
+// Y documentos e imágenes con el archivo en base64: así los manda la API v1
+// (la Bandeja usa `…/messages/media`, multipart). Lo demás, tal cual.
+const sendSchema = conAdjunto(
+  z.object({
+    type: z.enum(TIPOS_DE_ADJUNTO),
+    media: adjuntoPorApiSchema,
+    replyToMessageId,
+  }),
+  formasDeSiempre
+);
+
 const SEND_ERROR_STATUS: Record<SendError["code"], number> = {
   sandbox_violation: 403,
   not_connected: 409,
@@ -98,7 +117,10 @@ const SEND_ERROR_STATUS: Record<SendError["code"], number> = {
 
 export const POST = conSesion(async (session, req: Request, ctx: Params) => {
   const { id } = await ctx.params;
-  const body = await parseBody(req, sendSchema);
+  // #78 — Con tope: el cuerpo puede traer un archivo, pero no cualquier cosa.
+  const body = await parseBody(req, sendSchema, {
+    maxBytes: TOPE_DEL_CUERPO_CON_ADJUNTO,
+  });
   if (!body.ok) return body.response;
 
   try {
@@ -119,19 +141,31 @@ export const POST = conSesion(async (session, req: Request, ctx: Params) => {
               location: data.location,
               replyToMessageId: data.replyToMessageId,
             })
-          : await sendStructured({
-              conversationId: id,
-              organizationId: session.organizationId,
-              kind: "contacts",
-              contacts: data.contacts,
-              replyToMessageId: data.replyToMessageId,
-            });
+          : data.type === "contacts"
+            ? await sendStructured({
+                conversationId: id,
+                organizationId: session.organizationId,
+                kind: "contacts",
+                contacts: data.contacts,
+                replyToMessageId: data.replyToMessageId,
+              })
+            : // Lo manda una persona (la de la sesión o la que creó la llave):
+              // sin `aiGenerated`, como un adjunto de la Bandeja.
+              await sendMediaMessage({
+                conversationId: id,
+                organizationId: session.organizationId,
+                file: data.media.file,
+                caption: data.media.caption,
+                tipo: data.type,
+                replyToMessageId: data.replyToMessageId,
+              });
     // 068: contestó una persona (desde la Bandeja o, por la API v1, con una
     // llave suya); la IA se hace a un lado, igual que si lo hubiera hecho
     // desde el teléfono. Solo tras un envío que salió.
     await pausarIaTrasEnvioDeLaBandeja(session.organizationId, id);
     return Response.json({ messageId: result.messageId });
   } catch (err) {
+    if (err instanceof MediaValidationError) return respuestaDeAdjuntoInvalido(err);
     if (err instanceof SendError) {
       return apiError(SEND_ERROR_STATUS[err.code], err.code, err.message);
     }

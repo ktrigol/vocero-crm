@@ -167,7 +167,7 @@ La ráfaga del despacho es lo posterior al último saliente más lo que el despa
 | Endpoint | Para qué |
 |---|---|
 | `GET /api/bot/context?waIdentity=…` | Contacto, etapa, ficha, handoff, ventana de 24 h y (con AGENDA) citas |
-| `POST /api/bot/messages` | Responder; sale por `inbox/send.ts` marcado como IA |
+| `POST /api/bot/messages` | Responder; sale por `inbox/send.ts` marcado como IA. Con `type: "document"` o `"image"` y `media` (base64), un adjunto por `sendMediaMessage` con los límites de la Bandeja (413/415) |
 | `GET /api/bot/profile` | Perfil del agente, knowledge base, `role`, `tools` y `llm` (`{path, model}`, o `null` sin IA) |
 | `POST /api/bot/llm/{ruta}` | 036 — Proxy compatible con OpenAI hacia el proveedor de Ajustes → IA; cuerpo y respuesta tal cual. 402 `sin_credencial` sin IA, 504 `proveedor_sin_respuesta` si no contesta |
 | `PUT /api/bot/ficha` | Guardar lo que el bot descubre del lead (claves libres) |

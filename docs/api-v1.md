@@ -61,7 +61,9 @@ curl -s -X POST https://tu-crm.example.com/api/v1/conversations/cv_xxx/notes \
   no cambia cómo le habla el agente a todos los clientes.
 - **Mandar mensajes es un permiso aparte** (`send`). Respeta la ventana de 24 h
   de WhatsApp y, como contestar desde la Bandeja, pausa la IA de esa
-  conversación.
+  conversación. Manda texto, ubicación, contactos, y documentos o imágenes
+  (`type: "document"` o `"image"`, el archivo en base64 en `media`) con los
+  límites de un adjunto de la Bandeja.
 - **Mismo código que la pantalla.** Cada ruta v1 envuelve el mismo handler que
   usa la UI (`src/server/http/`): una regla de negocio cambia en un solo lugar.
   Los handlers deciden «configurar» con `canConfigure(session.role)`, así que

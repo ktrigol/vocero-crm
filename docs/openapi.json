@@ -3,7 +3,7 @@
   "info": {
     "title": "Vocero CRM — API de servicio del cerebro",
     "version": "2.0.0",
-    "description": "El contrato entre Vocero CRM y su cerebro (Nea u otro). Dos mitades: el CRM le DESPACHA a tu cerebro cada ráfaga del cliente (sección `webhooks`), y tu cerebro contesta por `/api/bot/*` (sección `paths`).\n\nRegla de versión: agregar una llave o una ruta cabe en cualquier versión; quitar o renombrar una es una versión mayor. Ignora las llaves que no conozcas.\n\nCambios de contrato de la 2.0: `POST /api/bot/llm/{ruta}` y `llm` en el perfil (036); `adOrigen` en el contexto (031); `fileName`, `location` y `contacts` en los mensajes del despacho (031); `conversation.test` en el despacho y `/api/bot/messages` guardando las respuestas de prueba (033); `role` y `tools` en el perfil (034); `POST /api/bot/stage`, `lead.nextStages` en el contexto y la herramienta `etapa` (038).\n\nLa forma exacta del despacho y del aviso de olvido está fijada byte a byte en pruebas gemelas de los dos repositorios: `tests/unit/despacho-contrato.test.ts` y `tests/unit/olvido-contrato.test.ts` aquí, `tests/test_despacho_raiz.py` y `tests/test_olvido.py` en nea-agent. Guía de migración: `docs/migrar-a-2.0.md`.",
+    "description": "El contrato entre Vocero CRM y su cerebro (Nea u otro). Dos mitades: el CRM le DESPACHA a tu cerebro cada ráfaga del cliente (sección `webhooks`), y tu cerebro contesta por `/api/bot/*` (sección `paths`).\n\nRegla de versión: agregar una llave o una ruta cabe en cualquier versión; quitar o renombrar una es una versión mayor. Ignora las llaves que no conozcas.\n\nCambios de contrato de la 2.0: `POST /api/bot/llm/{ruta}` y `llm` en el perfil (036); `adOrigen` en el contexto (031); `fileName`, `location` y `contacts` en los mensajes del despacho (031); `conversation.test` en el despacho y `/api/bot/messages` guardando las respuestas de prueba (033); `role` y `tools` en el perfil (034); `POST /api/bot/stage`, `lead.nextStages` en el contexto y la herramienta `etapa` (038); `type: \"document\" | \"image\"` con `media` en `POST /api/bot/messages`: documentos e imágenes, marcados como IA, y 413 y 415 de sus límites.\n\nLa forma exacta del despacho y del aviso de olvido está fijada byte a byte en pruebas gemelas de los dos repositorios: `tests/unit/despacho-contrato.test.ts` y `tests/unit/olvido-contrato.test.ts` aquí, `tests/test_despacho_raiz.py` y `tests/test_olvido.py` en nea-agent. Guía de migración: `docs/migrar-a-2.0.md`.",
     "license": { "name": "MIT" }
   },
   "servers": [{ "url": "https://tu-crm.example.com" }],
@@ -29,14 +29,32 @@
     "/api/bot/messages": {
       "post": {
         "summary": "Contestarle al cliente",
-        "description": "Sale por el mismo camino que la bandeja y queda marcado como IA. El CRM adapta el texto al canal (en Instagram, Messenger y TikTok le quita el formato). En una conversación de prueba del Laboratorio (`conversation.test` del despacho) la respuesta se GUARDA en el hilo y no se envía.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["conversationId", "text"], "properties": { "conversationId": { "type": "string" }, "text": { "type": "string", "minLength": 1 } } } } } },
+        "description": "Sale por el mismo camino que la bandeja y queda marcado como IA. El CRM adapta el texto al canal (en Instagram, Messenger y TikTok le quita el formato). En una conversación de prueba del Laboratorio (`conversation.test` del despacho) la respuesta se GUARDA en el hilo y no se envía.\n\nSin `type` es texto, como siempre. Con `type: \"document\"` o `\"image\"` y `media` (el archivo en base64) sale un adjunto por el mismo envío de la Bandeja, también marcado como IA: no salda los mensajes que el despacho debe. Solo WhatsApp; los demás canales no admiten adjuntos (502 `meta_error`). Antes de tocar Meta, en este orden: `ai_paused`, `window_closed` y los límites de la Bandeja (413, 415). El tipo tiene que ser el que la Bandeja le daría al archivo: una imagen es jpeg, png o webp; lo demás (un PDF, una hoja de cálculo) va como `document`. En una conversación de prueba el adjunto también se guarda sin enviarse.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  { "type": "object", "required": ["conversationId", "text"], "properties": { "conversationId": { "type": "string" }, "type": { "const": "text", "description": "Opcional: sin `type` es texto." }, "text": { "type": "string", "minLength": 1 } } },
+                  { "type": "object", "required": ["conversationId", "type", "media"], "properties": { "conversationId": { "type": "string" }, "type": { "type": "string", "enum": ["document", "image"] }, "media": { "$ref": "#/components/schemas/Adjunto" } } }
+                ]
+              },
+              "examples": {
+                "texto": { "value": { "conversationId": "cv_123", "text": "¡Hola! Ya te paso la cotización." } },
+                "documento": { "value": { "conversationId": "cv_123", "type": "document", "media": { "data": "JVBERi0xLjQK…", "mimeType": "application/pdf", "fileName": "cotizacion.pdf", "caption": "Tu cotización" } } }
+              }
+            }
+          }
+        },
         "responses": {
           "200": { "description": "Enviado (o guardado, en una de prueba)", "content": { "application/json": { "schema": { "type": "object", "properties": { "messageId": { "type": "string" }, "status": { "type": "string", "enum": ["sent"] } }, "required": ["messageId"] } } } },
           "404": { "$ref": "#/components/responses/NoEncontrada" },
           "409": { "description": "`ai_paused`: una persona tomó la conversación (no insistas). `window_closed`: la ventana del canal cerró. `message_limit`: el canal no admite más hasta que el cliente escriba (TikTok). `sandbox_violation`: reservado. `no_org`.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "413": { "description": "`too_large`: el archivo pasa el límite de su tipo (imagen 5 MB, documento 100 MB), o el cuerpo entero pasa el tope (lo que ocupa en base64 un documento de 100 MB). El mensaje dice el límite.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "415": { "description": "`unsupported_type`: el tipo no es el que la Bandeja le daría al archivo (un PDF como `image`, una foto como `document`, audio o video), o es HTML o SVG. El mensaje dice qué hacer.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "422": { "$ref": "#/components/responses/Invalido" },
-          "502": { "description": "El canal (Meta o Zernio) rechazó el envío.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "502": { "description": "El canal (Meta o Zernio) rechazó el envío, o no admite adjuntos.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         },
         "x-codigos-409": ["ai_paused", "window_closed", "sandbox_violation", "message_limit", "no_org"]
       }
@@ -242,6 +260,17 @@
     "schemas": {
       "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "object", "required": ["code", "message"], "properties": { "code": { "type": "string" }, "message": { "type": "string" } } } } },
       "Ok": { "type": "object", "properties": { "ok": { "type": "boolean" } } },
+      "Adjunto": {
+        "type": "object",
+        "description": "Un documento o una imagen para `POST /api/bot/messages`. Los límites son los de la Bandeja.",
+        "required": ["data", "mimeType"],
+        "properties": {
+          "data": { "type": "string", "contentEncoding": "base64", "description": "El archivo en base64 estándar, con relleno y sin saltos de línea." },
+          "mimeType": { "type": "string", "examples": ["application/pdf", "image/jpeg"] },
+          "fileName": { "type": "string", "maxLength": 255, "description": "Lo que ve el cliente en un documento." },
+          "caption": { "type": "string", "maxLength": 1024, "description": "El pie del adjunto." }
+        }
+      },
       "Canal": { "type": "string", "description": "Informativo: la lista crece. No hagas un switch exhaustivo.", "examples": ["whatsapp", "instagram", "messenger", "tiktok"] },
       "Contexto": {
         "type": "object",

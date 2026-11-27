@@ -52,7 +52,9 @@ import { conCita, type CitaEncontrada } from "@/server/inbox/quotes";
 import {
   saveMediaFile,
   uploadGraphMedia,
+  validarAdjuntoDeclarado,
   validateOutgoing,
+  type TipoDeclarado,
 } from "@/server/whatsapp/media";
 
 /** Error tipado del envío; `code` mapea a HTTP en la capa de API. */
@@ -565,6 +567,9 @@ export async function sendText(input: {
  * El archivo queda ANTES en el volumen local (fuente durable de la preview);
  * si Graph falla tras eso, el mensaje se persiste `failed` (visible en el
  * hilo, nunca se pierde en silencio) y el SendError lleva `messageId`.
+ *
+ * Lo usan la Bandeja (multipart) y, con el archivo en base64, el cerebro por
+ * `POST /api/bot/messages` y la API v1.
  */
 export async function sendMediaMessage(input: {
   conversationId: string;
@@ -575,16 +580,38 @@ export async function sendMediaMessage(input: {
   replyToMessageId?: string;
   /** 044: grabado en el compositor; sale como nota de voz si es Ogg/Opus. */
   voz?: boolean;
+  /**
+   * Lo manda el cerebro: queda como IA (`origin: "ai"`). Sin esto un adjunto
+   * suyo saldaría los mensajes debidos (025) como si hubiera contestado una
+   * persona.
+   */
+  aiGenerated?: boolean;
+  /** Lo que dijo quien manda por API (`type`): tiene que ser lo que la Bandeja le daría. */
+  tipo?: TipoDeclarado;
 }): Promise<SendResult> {
+  const aiGenerated = input.aiGenerated ?? false;
+  const origin = aiGenerated ? "ai" : "operator";
   // 044: un WebM grabado se pasa a Ogg antes de validar (WhatsApp no acepta WebM).
   const audio = input.file.mimeType.startsWith("audio/")
     ? prepararAudioSaliente(input.file, input.voz === true)
     : { file: input.file, voice: false };
   const file = audio.file;
   // Validación previa (FR-007): tipo y tamaño antes de tocar disco o red.
-  const kind = validateOutgoing(file.mimeType, file.data.byteLength);
+  // La Bandeja y los reenvíos (sin `tipo`) validan el archivo antes que la
+  // conversación, como siempre. El bot y la v1 (con `tipo`), después: con la
+  // ventana cerrada no sale nada, pese lo que pese. Ninguna toca disco ni Meta.
+  const deLaBandeja = input.tipo
+    ? null
+    : validateOutgoing(file.mimeType, file.data.byteLength);
 
-  const target = await prepareSend(input.conversationId, input.organizationId);
+  const target = await prepareSend(
+    input.conversationId,
+    input.organizationId,
+    aiGenerated
+  );
+  const kind = input.tipo
+    ? validarAdjuntoDeclarado(input.tipo, file.mimeType, file.data.byteLength)
+    : deLaBandeja!;
   const { credentials } = target;
   const sendCaps = capabilitiesFor(target.conversation.channel);
   if (!sendCaps.outboundMedia) {
@@ -652,7 +679,8 @@ export async function sendMediaMessage(input: {
       type: kind,
       text: null,
       status: "pending",
-      origin: "operator",
+      aiGenerated,
+      origin,
       mediaAssetId: assetId,
       media: asset,
       cita,
@@ -684,7 +712,8 @@ export async function sendMediaMessage(input: {
       text: null,
       status: "failed",
       error: sendErr.message,
-      origin: "operator",
+      aiGenerated,
+      origin,
       mediaAssetId: assetId,
       media: asset,
       cita,

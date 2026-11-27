@@ -119,7 +119,9 @@ CRM no impone un cuestionario.
     outbox NO cambia: el rechazo ocurre antes de tocar Meta.
 29. Con la ventana de 24 h cerrada → **409** `window_closed`. El bot no puede
     esquivar la regla de Meta; para eso está el envío de plantilla desde la app.
-30. En una conversación del Laboratorio → **409** `sandbox_violation`.
+30. En una conversación del Laboratorio → **200** `{messageId, status: "sent"}`:
+    la respuesta se guarda en el hilo y no sale (033; antes era 409
+    `sandbox_violation`).
 
 ## El bot pide un humano
 
@@ -189,3 +191,32 @@ le pone la llave de Ajustes → IA. Con `OPENROUTER_BASE_URL` → ai-mock.
     reactiva.
 49. Sin IA configurada (o pausada) → **402** `sin_credencial`.
 50. La llave de IA no aparece en ninguna respuesta ni en el log de la app.
+
+## El bot manda documentos e imágenes
+
+Automatizado en `scripts/e2e-adjuntos-por-api.mjs` (app con mocks y
+`API_V1=on`). El cuerpo es el mismo con `type: "document"` o `"image"` y
+`media: { data, mimeType, fileName?, caption? }`, el archivo en base64.
+
+51. `POST /api/bot/messages {conversationId, text}` sin `type` → igual que en
+    el paso 27: sale un texto.
+52. Un PDF (`type: "document"`, `mimeType: "application/pdf"`, `fileName`,
+    `caption`) → **200** `{messageId}`. El wa-mock recibió la subida del
+    archivo (`application/pdf`, empieza con `%PDF`) y un mensaje `document`
+    con su `filename` y su `caption`. En la bandeja queda como IA
+    (`aiGenerated: true`, `origin: "ai"`) con su adjunto, y el CRM guarda su
+    copia. Como es de la IA, no salda los mensajes que el despacho debe (025).
+53. Una imagen png → **200**, sale como `image` y queda como IA.
+54. Camino infeliz, sin que el wa-mock reciba nada: un PDF como `image` o una
+    foto como `document` → **415** `unsupported_type` (el mensaje dice cómo
+    mandarlo); HTML → **415**; una imagen de 6 MB → **413** `too_large` con
+    el límite; `media.data` que no es base64 → **422** que nombra el campo;
+    un `type` desconocido → **422**; una conversación que no existe → **404**.
+55. Con la ventana vencida → **409** `window_closed`, aunque el archivo
+    tampoco pase el límite: la ventana va antes.
+56. Con la IA en pausa → **409** `ai_paused`, también con un archivo que no
+    pasa el límite: la pausa va primero. El wa-mock no recibió nada en los
+    pasos 54 a 56.
+57. En una conversación del Laboratorio → **200** `{messageId, status:
+    "sent"}`: el adjunto queda en el hilo de prueba como IA, con su archivo, y
+    no sale (ni se sube). Los límites son los mismos (**413**).

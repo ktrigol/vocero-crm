@@ -3,7 +3,7 @@
   "info": {
     "title": "Vocero CRM · API pública v1",
     "version": "1.0.0",
-    "description": "API para integrar el CRM de un negocio con n8n, scripts propios o agentes de IA (con el MCP en `/mcp`).\n\n**Encenderla.** La API existe solo con la variable de despliegue `API_V1=on`. Apagada, toda ruta responde 404 sin cuerpo, antes de revisar la llave.\n\n**Autenticación.** Cada petición lleva `Authorization: Bearer vk_…`. Las llaves se crean en Ajustes → API y MCP; el valor completo se muestra una sola vez. Un cliente MCP (claude.ai, ChatGPT, Claude Code) también puede conectarse por OAuth contra esta misma instancia y presenta un token `vat_…` con las mismas reglas.\n\n**Organización.** Una instancia de Vocero es un negocio: la organización sale de la llave y tiene que ser la de esta instancia.\n\n**Permisos.** Una llave actúa con los permisos de quien la creó, recortados a los suyos: `read` (leer), `operate` (crear y editar), `send` (mandar mensajes a clientes) y `configure` (configurar el agente: instrucciones, conocimiento, agenda, etapas, respuestas rápidas y la llave de la IA). `configure` solo funciona si quien creó la llave es dueño o administrador. Si quien la creó deja el equipo, la llave deja de servir.\n\n**Configuración.** Lo que falta para que el agente conteste está en `GET /agent/readiness` → `pendientes`, cada uno con su explicación y los enlaces donde se resuelve. No hay historial de versiones: lee antes de reemplazar. El agente que contesta (Nea u otro) se conecta en el despliegue (`BRAIN_DISPATCH_URL` + `BOT_API_KEY`); aquí solo se lee (`GET /brain`).\n\n**Límites.** 120 peticiones por minuto por llave y 20 envíos de mensajes por minuto. Al pasarse: 429 con `Retry-After`.\n\n**Errores.** Siempre `{ \"error\": { \"code\", \"message\" } }`. Códigos de la puerta: `missing_key`, `invalid_key`, `key_owner_without_access` (401), `insufficient_scope` (403), `rate_limited` (429)."
+    "description": "API para integrar el CRM de un negocio con n8n, scripts propios o agentes de IA (con el MCP en `/mcp`).\n\n**Encenderla.** La API existe solo con la variable de despliegue `API_V1=on`. Apagada, toda ruta responde 404 sin cuerpo, antes de revisar la llave.\n\n**Autenticación.** Cada petición lleva `Authorization: Bearer vk_…`. Las llaves se crean en Ajustes → API y MCP; el valor completo se muestra una sola vez. Un cliente MCP (claude.ai, ChatGPT, Claude Code) también puede conectarse por OAuth contra esta misma instancia y presenta un token `vat_…` con las mismas reglas.\n\n**Organización.** Una instancia de Vocero es un negocio: la organización sale de la llave y tiene que ser la de esta instancia.\n\n**Permisos.** Una llave actúa con los permisos de quien la creó, recortados a los suyos: `read` (leer), `operate` (crear y editar), `send` (mandar mensajes a clientes) y `configure` (configurar el agente: instrucciones, conocimiento, agenda, etapas, respuestas rápidas y la llave de la IA). `configure` solo funciona si quien creó la llave es dueño o administrador. Si quien la creó deja el equipo, la llave deja de servir.\n\n**Configuración.** Lo que falta para que el agente conteste está en `GET /agent/readiness` → `pendientes`, cada uno con su explicación y los enlaces donde se resuelve. No hay historial de versiones: lee antes de reemplazar. El agente que contesta (Nea u otro) se conecta en el despliegue (`BRAIN_DISPATCH_URL` + `BOT_API_KEY`); aquí solo se lee (`GET /brain`).\n\n**Límites.** 120 peticiones por minuto por llave y 20 envíos de mensajes por minuto. Al pasarse: 429 con `Retry-After`.\n\n**Errores.** Siempre `{ \"error\": { \"code\", \"message\" } }`. Códigos de la puerta: `missing_key`, `invalid_key`, `key_owner_without_access` (401), `insufficient_scope` (403), `rate_limited` (429).\n\n**Cambios de contrato.** Agregar una llave o una ruta cabe en cualquier versión; quitar o renombrar una, no. Sin publicar: `type: \"document\" | \"image\"` con `media` en `POST /conversations/{id}/messages` (documentos e imágenes, con 413 y 415 de sus límites)."
   },
   "servers": [
     {
@@ -303,7 +303,7 @@
       },
       "post": {
         "summary": "Mandar un mensaje al cliente",
-        "description": "Permiso: send. Solo dentro de la ventana de 24 h de WhatsApp (fuera de ella: 409 `window_closed`; para reabrirla hace falta una plantilla: `POST /templates/send`, donde esté encendida). Igual que contestar desde la Bandeja, **pausa la IA** de esa conversación.",
+        "description": "Permiso: send. Solo dentro de la ventana de 24 h de WhatsApp (fuera de ella: 409 `window_closed`; para reabrirla hace falta una plantilla: `POST /templates/send`, donde esté encendida). Igual que contestar desde la Bandeja, **pausa la IA** de esa conversación. Además de texto, ubicación y contactos, manda un documento o una imagen: `type: \"document\"` o `\"image\"` con `media` (el archivo en base64). Sale por el mismo envío que un adjunto de la Bandeja, en nombre de quien creó la llave, con sus límites: imagen jpeg, png o webp de hasta 5 MB; documento de hasta 100 MB, ni HTML ni SVG (413 `too_large`, 415 `unsupported_type`). El tipo tiene que ser el que la Bandeja le daría al archivo: un PDF va como `document`. Solo WhatsApp: en otro canal, 422 `meta_error`. En una conversación de prueba, 403 `sandbox_violation`, como el texto.",
         "requestBody": {
           "required": true,
           "content": {
@@ -398,6 +398,56 @@
                         "type": "string"
                       }
                     }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "media"
+                    ],
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "document",
+                          "image"
+                        ]
+                      },
+                      "media": {
+                        "type": "object",
+                        "required": [
+                          "data",
+                          "mimeType"
+                        ],
+                        "properties": {
+                          "data": {
+                            "type": "string",
+                            "contentEncoding": "base64",
+                            "description": "El archivo en base64 estándar, con relleno y sin saltos de línea."
+                          },
+                          "mimeType": {
+                            "type": "string",
+                            "examples": [
+                              "application/pdf",
+                              "image/jpeg"
+                            ]
+                          },
+                          "fileName": {
+                            "type": "string",
+                            "maxLength": 255,
+                            "description": "Lo que ve el cliente en un documento."
+                          },
+                          "caption": {
+                            "type": "string",
+                            "maxLength": 1024,
+                            "description": "El pie del adjunto."
+                          }
+                        }
+                      },
+                      "replyToMessageId": {
+                        "type": "string"
+                      }
+                    }
                   }
                 ]
               }
@@ -412,6 +462,15 @@
             "$ref": "#/components/responses/Error"
           },
           "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
             "$ref": "#/components/responses/Error"
           },
           "429": {

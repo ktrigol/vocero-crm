@@ -103,6 +103,37 @@ export function validateOutgoing(mimeConParametros: string, sizeBytes: number) {
   return kind;
 }
 
+/** Lo que el cerebro o la API v1 pueden mandar por `type` (no audio ni video). */
+export type TipoDeclarado = "image" | "document";
+
+/**
+ * La validación de la Bandeja para un adjunto que llega por API (el bot o la
+ * v1), que además dice qué es. El tipo declarado tiene que ser el que la
+ * Bandeja le daría al archivo: no se cambia en silencio un PDF declarado como
+ * imagen, ni una foto declarada como documento. Se compara antes del tamaño
+ * para que el error hable de lo que está mal.
+ */
+export function validarAdjuntoDeclarado(
+  tipo: TipoDeclarado,
+  mimeConParametros: string,
+  sizeBytes: number
+): TipoDeclarado {
+  const mime = mimeConParametros.split(";")[0]!.trim();
+  const real = kindFromMime(mime);
+  if (real !== tipo) {
+    throw new MediaValidationError(
+      "unsupported_type",
+      real === "audio" || real === "video"
+        ? `Por aquí solo van documentos e imágenes (llegó ${mime})`
+        : tipo === "image"
+          ? `Una imagen tiene que ser jpeg, png o webp (llegó ${mime}): mándala como \`document\``
+          : `${mime} es una imagen: mándala como \`image\``
+    );
+  }
+  validateOutgoing(mimeConParametros, sizeBytes);
+  return tipo;
+}
+
 /* ---------- Disco local ---------- */
 
 /** Ruta absoluta del archivo de un asset en el volumen local (solo el disco). */

@@ -7,17 +7,39 @@ import { z } from "zod";
 import { getDb, schema } from "@/lib/db";
 import { apiError, parseBody } from "@/lib/api";
 import { requireBotKey, resolveInstanceOrg } from "@/server/bot/auth";
-import { SendError, sendText } from "@/server/inbox/send";
-import { guardarRespuestaDePrueba } from "@/server/lab/sandbox";
+import { SendError, sendMediaMessage, sendText } from "@/server/inbox/send";
+import {
+  adjuntoPorApiSchema,
+  conAdjunto,
+  respuestaDeAdjuntoInvalido,
+  TIPOS_DE_ADJUNTO,
+  TOPE_DEL_CUERPO_CON_ADJUNTO,
+} from "@/server/inbox/adjunto-por-api";
+import { MediaValidationError } from "@/server/whatsapp/media";
+import {
+  guardarAdjuntoDePrueba,
+  guardarRespuestaDePrueba,
+} from "@/server/lab/sandbox";
 
 export const dynamic = "force-dynamic";
 
-const bodySchema = z.object({
+const textSchema = z.object({
   conversationId: z.string().min(1),
   // 022: el tope de aquí es el del canal que más admite; el de cada canal
   // lo comprueba el envío y sale como el mismo 422 `invalid_body` de siempre.
   text: z.string().min(1).max(MAX_TEXT_CHARS_ANY_CHANNEL, TEXT_TOO_LONG_ANY_CHANNEL),
 });
+
+// Un documento o una imagen, con el archivo en base64. Sin un `type` de
+// adjunto, el cuerpo es el de siempre (`textSchema`), tal cual.
+const bodySchema = conAdjunto(
+  z.object({
+    conversationId: z.string().min(1),
+    type: z.enum(TIPOS_DE_ADJUNTO),
+    media: adjuntoPorApiSchema,
+  }),
+  textSchema
+);
 
 /**
  * Envío del cerebro externo A TRAVÉS del CRM: el token de WhatsApp nunca sale
@@ -25,9 +47,16 @@ const bodySchema = z.object({
  * que el mensaje queda en el hilo marcado como IA, respeta la ventana de 24 h
  * y hereda el guard de sandbox del Laboratorio.
  *
+ * Con `type: "document"` o `"image"` y `media: { data, mimeType, fileName?,
+ * caption? }` (el archivo en base64) sale un adjunto, por el mismo
+ * `sendMediaMessage` de la Bandeja y también marcado como IA. Antes de tocar
+ * Meta, en este orden: `ai_paused`, la ventana (`window_closed`) y los límites
+ * de la Bandeja (413 `too_large`, 415 `unsupported_type`).
+ *
  * 033 — En una conversación de prueba del Laboratorio (`is_test`) la
  * respuesta se GUARDA en el hilo y no se envía: es como un cerebro externo
- * contesta una corrida. Antes respondía 409 `sandbox_violation`.
+ * contesta una corrida. Antes respondía 409 `sandbox_violation`. Vale igual
+ * para un adjunto.
  *
  * 409 tipados: ai_paused (un humano tomó la conversación) · window_closed ·
  * sandbox_violation · message_limit (022: el canal no admite más mensajes
@@ -42,7 +71,10 @@ export async function POST(req: Request) {
     return apiError(409, "no_org", "La instancia aún no tiene organización");
   }
 
-  const body = await parseBody(req, bodySchema);
+  // #78 — Con tope: el cuerpo puede traer un archivo, pero no cualquier cosa.
+  const body = await parseBody(req, bodySchema, {
+    maxBytes: TOPE_DEL_CUERPO_CON_ADJUNTO,
+  });
   if (!body.ok) return body.response;
 
   // Gate de handoff: el bot JAMÁS habla sobre una conversación pausada. Se
@@ -68,41 +100,73 @@ export async function POST(req: Request) {
   if (!conv.aiEnabled || conv.handoffAt) {
     return apiError(409, "ai_paused", "La IA está en pausa en esta conversación");
   }
+
+  const data = body.data;
+  if ("media" in data) {
+    try {
+      if (conv.isTest) {
+        const guardada = await guardarAdjuntoDePrueba({
+          organizationId,
+          conversationId: data.conversationId,
+          tipo: data.type,
+          file: data.media.file,
+          caption: data.media.caption,
+        });
+        return Response.json({ messageId: guardada.messageId, status: "sent" });
+      }
+      const result = await sendMediaMessage({
+        conversationId: data.conversationId,
+        organizationId,
+        file: data.media.file,
+        caption: data.media.caption,
+        tipo: data.type,
+        aiGenerated: true,
+      });
+      return Response.json({ messageId: result.messageId });
+    } catch (err) {
+      if (err instanceof MediaValidationError) return respuestaDeAdjuntoInvalido(err);
+      return respuestaDelEnvio(err);
+    }
+  }
+
   if (conv.isTest) {
     const guardada = await guardarRespuestaDePrueba({
       organizationId,
-      conversationId: body.data.conversationId,
-      text: body.data.text,
+      conversationId: data.conversationId,
+      text: data.text,
     });
     return Response.json({ messageId: guardada.messageId, status: "sent" });
   }
 
   try {
     const result = await sendText({
-      conversationId: body.data.conversationId,
+      conversationId: data.conversationId,
       organizationId,
-      text: body.data.text,
+      text: data.text,
       aiGenerated: true,
     });
     return Response.json({ messageId: result.messageId });
   } catch (err) {
-    if (err instanceof SendError) {
-      if (err.code === "window_closed") {
-        return apiError(409, "window_closed", err.message);
-      }
-      if (err.code === "sandbox_violation") {
-        return apiError(409, "sandbox_violation", err.message);
-      }
-      if (err.code === "message_limit") {
-        return apiError(409, "message_limit", err.message);
-      }
-      // Un texto de más de 4,096 caracteres por WhatsApp ya daba 422
-      // `invalid_body` (lo cortaba el esquema): se conserva el código.
-      if (err.code === "text_too_long") {
-        return apiError(422, "invalid_body", err.message);
-      }
-      return apiError(502, err.code, err.message);
-    }
-    throw err;
+    return respuestaDelEnvio(err);
   }
+}
+
+/** Un `SendError` en el código que el cerebro conoce; cualquier otra cosa sigue. */
+function respuestaDelEnvio(err: unknown): Response {
+  if (!(err instanceof SendError)) throw err;
+  if (err.code === "window_closed") {
+    return apiError(409, "window_closed", err.message);
+  }
+  if (err.code === "sandbox_violation") {
+    return apiError(409, "sandbox_violation", err.message);
+  }
+  if (err.code === "message_limit") {
+    return apiError(409, "message_limit", err.message);
+  }
+  // Un texto de más de 4,096 caracteres por WhatsApp ya daba 422
+  // `invalid_body` (lo cortaba el esquema): se conserva el código.
+  if (err.code === "text_too_long") {
+    return apiError(422, "invalid_body", err.message);
+  }
+  return apiError(502, err.code, err.message);
 }

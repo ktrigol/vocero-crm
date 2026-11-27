@@ -7,6 +7,28 @@ imagen `ghcr.io/kevinrivm/vocero-crm:X.Y.Z`.
 
 ## Sin publicar
 
+### Nuevo
+
+- **El cerebro y la API v1 mandan documentos e imágenes.** `POST
+  /api/bot/messages` acepta `type: "document"` o `"image"` con `media: { data,
+  mimeType, fileName?, caption? }` (el archivo en base64); sin `type` sigue
+  siendo texto, igual que antes. Sale por el mismo envío que un adjunto de la
+  Bandeja, marcado como IA: ya no salda los mensajes que el despacho debe como
+  si hubiera contestado una persona. Antes de tocar Meta, en este orden:
+  `ai_paused`, `window_closed` y los límites de la Bandeja (413, 415). En una
+  conversación de prueba se guarda sin enviarse, como el texto. `POST
+  /api/v1/conversations/{id}/messages` acepta lo mismo en nombre de quien creó
+  la llave, y pausa la IA como cualquier envío de la v1. Los dos contratos
+  (`docs/openapi.json` y el de la v1) lo documentan. Es aditivo: no hay
+  migración ni variables nuevas, y un cerebro que solo manda texto no cambia.
+
+### Arreglado
+
+- **El cuerpo de `POST /api/bot/messages` y de `…/conversations/{id}/messages`
+  tiene tope** (#78): lo que ocupa en base64 un documento de 100 MB. Si
+  `Content-Length` ya lo pasa, 413 sin leerlo; si no lo trae, se deja de leer
+  al pasarse.
+
 ## 2.9.0 — 2026-11-23
 
 Cada persona fija sus chats importantes arriba de la Bandeja, y la simulación

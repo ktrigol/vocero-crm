@@ -36,6 +36,14 @@ proceso.
 8. **La pantalla.** «API y MCP» en el menú; crear una llave con «Configurar el
    agente» enseña el valor una vez y sirve; la URL del MCP es la pública; la
    documentación se dibuja del contrato; un miembro recibe 404.
+9. **Documentos e imágenes** (`scripts/e2e-adjuntos-por-api.mjs`). La llave
+   de n8n manda un PDF a `POST /conversations/{id}/messages` con `type:
+   "document"` y `media` (el archivo en base64): 200, el wa-mock recibe un
+   `document`, en la bandeja queda como de una persona (`origin: "operator"`,
+   no IA) y la IA de esa conversación queda en pausa (`manual_reply`). Un PDF
+   como `image` es 415; `media.data` que no es base64, 422 con el campo; una
+   llave de lectura, 403 `insufficient_scope`; una conversación de prueba, 403
+   `sandbox_violation`, como el texto. Ninguno de esos llega al wa-mock.
 
 Camino infeliz con la bandera apagada (404 en toda la superficie sin mirar la
 llave): `tests/unit/api-v1.test.ts`.

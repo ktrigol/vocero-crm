@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { armarEvento, construirEventoOlvido } from "@/server/brains/contract";
 import { CLAVES_HERRAMIENTA } from "@/lib/agent-roles";
+import { TIPOS_DE_ADJUNTO } from "@/server/inbox/adjunto-por-api";
 import openapi from "../../docs/openapi.json";
 
 /**
@@ -65,6 +66,24 @@ describe("el OpenAPI contra las rutas", () => {
     const enCodigo = [...fuente.matchAll(/apiError\(409, "([a-z_]+)"/g)].map((m) => m[1]).sort();
     const post = doc.paths["/api/bot/messages"]!.post as { "x-codigos-409": string[] };
     expect([...post["x-codigos-409"]].sort()).toEqual(enCodigo);
+  });
+
+  it("/api/bot/messages documenta el texto y el adjunto, con los tipos y los códigos del código", () => {
+    const post = doc.paths["/api/bot/messages"]!.post as {
+      requestBody: { content: { "application/json": { schema: { oneOf: { required: string[]; properties: Record<string, { enum?: string[] }> }[] } } } };
+      responses: Record<string, unknown>;
+    };
+    const [texto, adjunto] = post.requestBody.content["application/json"].schema.oneOf;
+    expect(texto!.required).toEqual(["conversationId", "text"]);
+    expect(adjunto!.required).toEqual(["conversationId", "type", "media"]);
+    expect(adjunto!.properties.type!.enum).toEqual([...TIPOS_DE_ADJUNTO]);
+    const media = doc.components.schemas.Adjunto as { required: string[]; properties: Record<string, unknown> };
+    expect(media.required).toEqual(["data", "mimeType"]);
+    expect(Object.keys(media.properties).sort()).toEqual(["caption", "data", "fileName", "mimeType"]);
+    expect(Object.keys(post.responses)).toEqual(expect.arrayContaining(["413", "415"]));
+    // Y su línea en «Cambios de contrato».
+    const { description } = (openapi as { info: { description: string } }).info;
+    expect(description).toMatch(/Cambios de contrato[^]*`type: "document" \| "image"` con `media` en `POST \/api\/bot\/messages`/);
   });
 
   it("el perfil declara role y las claves del catálogo de herramientas", () => {
