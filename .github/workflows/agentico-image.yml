@@ -1,0 +1,134 @@
+name: Agentico image
+
+# Builds and publishes the patched vocero image that the Agentico pilot runs:
+# ghcr.io/<owner>/vocero-crm:<AGENTICO_VERSION>.
+#
+# Runs on every push to `agentico`. The upstream workflows (ci.yml, imagen.yml)
+# only run on `main`, pull requests and `v*` tags, so they never fire here.
+#
+# A published version is never overwritten: the pilot pins the exact tag, and a
+# tag that silently changes content would change what runs in production. To
+# publish a new build, bump AGENTICO_VERSION in the same push.
+on:
+  push:
+    branches: [agentico]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    name: ${{ matrix.config.name }} · typecheck · lint · test · build
+    runs-on: ubuntu-24.04
+
+    # Same two configurations as upstream ci.yml: optional modules off, and
+    # every channel plus the calendar on.
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - name: default
+            channels: ""
+            agenda: ""
+          - name: completo
+            channels: "whatsapp,instagram,messenger,tiktok"
+            agenda: "on"
+
+    env:
+      CHANNELS: ${{ matrix.config.channels }}
+      AGENDA: ${{ matrix.config.agenda }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pnpm's version comes from `packageManager` in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # Same Node as the Dockerfile's base image.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: install
+        run: pnpm install --frozen-lockfile
+
+      - name: typecheck
+        run: pnpm typecheck
+
+      - name: lint
+        if: ${{ !cancelled() }}
+        run: pnpm lint
+
+      - name: test
+        if: ${{ !cancelled() }}
+        run: pnpm test
+
+      - name: build
+        if: ${{ !cancelled() }}
+        run: pnpm build
+
+  image:
+    name: docker build · publish
+    needs: gates
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read AGENTICO_VERSION
+        id: version
+        run: |
+          v="$(tr -d '[:space:]' < AGENTICO_VERSION)"
+          if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+-agentico\.[0-9]+$ ]]; then
+            echo "::error::AGENTICO_VERSION must look like 2.9.0-agentico.1 (got '$v')"
+            exit 1
+          fi
+          echo "value=$v" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/vocero-crm" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to overwrite a published version
+        env:
+          IMAGE: ${{ steps.version.outputs.image }}:${{ steps.version.outputs.value }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "::error::$IMAGE is already published. Bump AGENTICO_VERSION to publish a new build."
+            exit 1
+          fi
+
+      # amd64 only: the pilot VPS is amd64.
+      # SOURCE_COMMIT makes /api/health report commitVerified: true.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.version.outputs.image }}:${{ steps.version.outputs.value }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.value }}
+          build-args: |
+            SOURCE_COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
